@@ -1,0 +1,924 @@
+<!doctype html>
+<html lang="en" class="scroll-smooth">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+
+  <title>Parent App Payments - End To End Workflow</title>
+  <meta name="description" content="How a parent app purchase starts, what the backend records, and how every layer reconciles payment state.">
+  <meta property="og:title" content="Parent App Payments - End To End Workflow">
+  <meta property="og:description" content="Entry, checkout, settlement, records created, and reconciliation paths across app, API, Zoho, and cron.">
+  <meta property="og:type" content="article">
+
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script>
+    tailwind.config = { darkMode: 'class', theme: { extend: { fontFamily: { sans: ['system-ui', 'ui-sans-serif', 'sans-serif'] } } } };
+    if (localStorage.theme === 'dark' || (!('theme' in localStorage) && matchMedia('(prefers-color-scheme: dark)').matches)) {
+      document.documentElement.classList.add('dark');
+    }
+  </script>
+
+  <link id="hljs-theme" rel="stylesheet" href="https://cdn.jsdelivr.net/gh/highlightjs/cdn-release@11/build/styles/github-dark.min.css">
+  <script src="https://cdn.jsdelivr.net/gh/highlightjs/cdn-release@11/build/highlight.min.js"></script>
+
+  <script type="module">
+    import mermaid from 'https://cdn.jsdelivr.net/npm/mermaid@10/dist/mermaid.esm.min.mjs';
+    const isDark = document.documentElement.classList.contains('dark');
+    mermaid.initialize({ startOnLoad: true, theme: isDark ? 'dark' : 'default', securityLevel: 'loose' });
+    window.__mermaid = mermaid;
+  </script>
+
+  <style>
+    :root {
+      --line: #e4e4e7;
+      --soft: #f4f4f5;
+      --ink: #18181b;
+      --muted: #71717a;
+    }
+    .dark {
+      --line: #27272a;
+      --soft: #18181b;
+      --ink: #f4f4f5;
+      --muted: #a1a1aa;
+    }
+    @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
+    @media print {
+      .no-print { display: none !important; }
+      body { color: #000; background: #fff; }
+      a { color: inherit; text-decoration: underline; }
+      details { display: block; } details > summary { display: none; }
+      section { break-inside: avoid; }
+    }
+    pre code.hljs { border-radius: .5rem; padding: 1rem; font-size: .82rem; }
+    details > summary { cursor: pointer; user-select: none; }
+    details > summary::marker { content: "> "; }
+    details[open] > summary::marker { content: "v "; }
+    .toc a { display: block; padding: .28rem 0; opacity: .55; transition: opacity .15s, color .15s; border-left: 2px solid transparent; padding-left: .6rem; margin-left: -.6rem; }
+    .toc a:hover, .toc a.active { opacity: 1; }
+    .toc a.active { font-weight: 600; border-left-color: currentColor; }
+    .copy-btn { position: absolute; top: .5rem; right: .5rem; }
+    pre.has-copy { position: relative; }
+    .tabs { border-color: var(--line); }
+    .tabs > input[type="radio"] { position: absolute; opacity: 0; pointer-events: none; }
+    .tab-labels { display: flex; gap: .25rem; overflow-x: auto; border-bottom: 1px solid var(--line); padding-bottom: .35rem; }
+    .tab-labels label { cursor: pointer; padding: .5rem .85rem; border-radius: .5rem; font-size: .85rem; font-weight: 500; white-space: nowrap; color: var(--muted); }
+    .tab-labels label:hover { color: var(--ink); background: var(--soft); }
+    .tabs > input:nth-of-type(1):checked ~ .tab-labels label:nth-child(1),
+    .tabs > input:nth-of-type(2):checked ~ .tab-labels label:nth-child(2),
+    .tabs > input:nth-of-type(3):checked ~ .tab-labels label:nth-child(3),
+    .tabs > input:nth-of-type(4):checked ~ .tab-labels label:nth-child(4) { color: var(--ink); background: var(--soft); }
+    .tabs > .tab-panel { display: none; padding-top: 1rem; }
+    .tabs > input:nth-of-type(1):checked ~ .tab-panel:nth-of-type(2),
+    .tabs > input:nth-of-type(2):checked ~ .tab-panel:nth-of-type(3),
+    .tabs > input:nth-of-type(3):checked ~ .tab-panel:nth-of-type(4),
+    .tabs > input:nth-of-type(4):checked ~ .tab-panel:nth-of-type(5) { display: block; }
+    .diagram-scroll { overflow-x: auto; padding-bottom: .5rem; }
+    .diagram-scroll pre.mermaid { min-width: 620px; background: transparent !important; text-align: center; }
+    .pill { display: inline-flex; align-items: center; gap: .35rem; padding: .15rem .55rem; border-radius: 999px; font-size: .7rem; font-weight: 600; letter-spacing: .02em; }
+    .step-num { width: 1.65rem; height: 1.65rem; border-radius: 999px; display: inline-flex; align-items: center; justify-content: center; font-size: .75rem; font-weight: 700; flex: 0 0 auto; }
+    .card-soft { background: var(--soft); border-color: var(--line); }
+    .rule { border-color: var(--line); }
+    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; }
+    table.records th { cursor: pointer; }
+    table.records th:hover { color: var(--ink); }
+    .records-wrap { overflow-x: auto; }
+    .records-wrap table { min-width: 720px; }
+  </style>
+</head>
+
+<body class="bg-white dark:bg-zinc-950 text-zinc-900 dark:text-zinc-100 font-sans antialiased">
+
+<div class="fixed top-4 right-4 z-50 flex gap-2 no-print">
+  <button id="theme-toggle" aria-label="Toggle theme" class="px-3 py-1.5 rounded-md border border-zinc-300 dark:border-zinc-700 bg-white/80 dark:bg-zinc-900/80 backdrop-blur text-sm hover:bg-zinc-100 dark:hover:bg-zinc-800">
+    Theme
+  </button>
+  <button onclick="window.print()" class="px-3 py-1.5 rounded-md border border-zinc-300 dark:border-zinc-700 bg-white/80 dark:bg-zinc-900/80 backdrop-blur text-sm hover:bg-zinc-100 dark:hover:bg-zinc-800">
+    Print
+  </button>
+</div>
+
+<div class="max-w-7xl mx-auto px-5 sm:px-8 py-10 lg:grid lg:grid-cols-[220px_minmax(0,1fr)] lg:gap-12">
+
+  <nav class="toc lg:sticky lg:top-10 self-start text-sm mb-8 lg:mb-0 no-print">
+    <div class="font-semibold mb-3 text-zinc-500 uppercase tracking-wider text-xs">Contents</div>
+    <a href="#map">60-Second Map</a>
+    <a href="#methods">Start &amp; Payment Methods</a>
+    <a href="#lifecycle">Request Lifecycle</a>
+    <a href="#records">Records Created</a>
+    <a href="#app-sync">App Reconciliation</a>
+    <a href="#server-nets">Server Safety Nets</a>
+    <a href="#edges">Edge Paths</a>
+    <a href="#caveat">Known Caveat</a>
+    <a href="#code-map">Code Map</a>
+  </nav>
+
+  <main class="min-w-0">
+
+    <header class="mb-10">
+      <p class="text-sm text-zinc-500 mb-2 tracking-wide uppercase">Parent App - Payments - 2026-12-18</p>
+      <h1 class="text-3xl sm:text-4xl font-bold tracking-tight mb-3">Parent App Payments, End To End</h1>
+      <p class="text-base sm:text-lg text-zinc-600 dark:text-zinc-400 max-w-3xl">
+        One parent Pay tap moves from a quote to a Zoho checkout, a settlement, subscription rows, attendance enrollment, a notification, and an app that catches up by polling.
+      </p>
+      <div class="flex flex-wrap gap-2 mt-4 text-xs">
+        <span class="pill bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300">Server payment row is truth</span>
+        <span class="pill bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300">App local snapshot is a bridge only</span>
+        <span class="pill bg-sky-100 text-sky-800 dark:bg-sky-950 dark:text-sky-300">Only verified server paths settle</span>
+      </div>
+    </header>
+
+    <section id="map" class="mb-14">
+      <h2 class="text-2xl font-semibold mb-4">60-Second Map</h2>
+
+      <div class="grid grid-cols-2 lg:grid-cols-4 gap-3 mb-5">
+        <div class="rounded-xl border p-4 card-soft">
+          <div class="text-[11px] uppercase tracking-wider text-zinc-500">Step 1</div>
+          <div class="font-semibold mt-1 text-sm">Parent pays</div>
+          <div class="text-xs text-zinc-500 mt-1">Wizard quote -> Zoho sheet OR cash request OR Autopay mandate</div>
+        </div>
+        <div class="rounded-xl border p-4 card-soft">
+          <div class="text-[11px] uppercase tracking-wider text-zinc-500">Step 2</div>
+          <div class="font-semibold mt-1 text-sm">Server settles</div>
+          <div class="text-xs text-zinc-500 mt-1">Verified webhook, SDK confirm, or repair marks payment success</div>
+        </div>
+        <div class="rounded-xl border p-4 card-soft">
+          <div class="text-[11px] uppercase tracking-wider text-zinc-500">Step 3</div>
+          <div class="font-semibold mt-1 text-sm">Records fan out</div>
+          <div class="text-xs text-zinc-500 mt-1">1 or 2 subscriptions + attendance + notification</div>
+        </div>
+        <div class="rounded-xl border p-4 card-soft">
+          <div class="text-[11px] uppercase tracking-wider text-zinc-500">Step 4</div>
+          <div class="font-semibold mt-1 text-sm">App catches up</div>
+          <div class="text-xs text-zinc-500 mt-1">Polls pending/refresh, loader, then invalidates queries</div>
+        </div>
+      </div>
+
+      <div class="rounded-xl border card-soft p-3 diagram-scroll">
+        <pre class="mermaid">
+flowchart LR
+  P["Parent taps Pay"] --> W["Wizard: quote and choose method"]
+  W --> C["POST /subscriptions creates pending payment"]
+  C --> S["Zoho checkout sheet"]
+  S -->|"SDK returns"| CF["POST payments/zoho/.../confirm"]
+  S -->|"Async"| WH["POST payments/zoho/webhook/token"]
+  CF --> ST["Settle: payment success"]
+  WH --> ST
+  ST --> SUB["Create subscription row(s) from stored intent"]
+  SUB --> ATT["Enroll attendance rows"]
+  SUB --> NOTIF["Notification tray + push"]
+  NOTIF --> APP["App refreshes subscriptions and activity"]
+  ST --> APP
+  APP --> UI["Home + Subscriptions show active plan"]
+        </pre>
+      </div>
+
+      <div class="grid md:grid-cols-2 gap-3 mt-5">
+        <div class="rounded-xl border border-emerald-200 dark:border-emerald-900 bg-emerald-50/70 dark:bg-emerald-950/30 p-4">
+          <div class="font-semibold text-sm text-emerald-900 dark:text-emerald-200">Source of truth</div>
+          <p class="text-sm text-emerald-800/80 dark:text-emerald-300/80 mt-1">The server <span class="mono">payments</span> row and its stored <span class="mono">providerData.intent</span>. The app never settles from SDK data alone.</p>
+        </div>
+        <div class="rounded-xl border border-amber-200 dark:border-amber-900 bg-amber-50/70 dark:bg-amber-950/30 p-4">
+          <div class="font-semibold text-sm text-amber-900 dark:text-amber-200">Idempotency everywhere</div>
+          <p class="text-sm text-amber-800/80 dark:text-amber-300/80 mt-1">One payment per Pay tap (<span class="mono">clientRequestId</span>), one subscription per payment, one notification per event, one webhook event per provider id.</p>
+        </div>
+      </div>
+    </section>
+
+    <section id="methods" class="mb-14">
+      <h2 class="text-2xl font-semibold mb-4">Start &amp; Payment Methods</h2>
+      <p class="text-sm text-zinc-500 mb-4">Every purchase starts through <span class="mono">usePurchaseEntry</span>, which first re-reads open payment activity. Pending, processing, expired, or under-review rows open the payment prompt instead of the wizard.</p>
+
+      <div class="tabs">
+        <input type="radio" name="method-tabs" id="m-upi" checked>
+        <input type="radio" name="method-tabs" id="m-cash">
+        <input type="radio" name="method-tabs" id="m-autopay">
+        <input type="radio" name="method-tabs" id="m-sheet">
+
+        <div class="tab-labels">
+          <label for="m-upi">UPI / Card</label>
+          <label for="m-cash">Pay At Ground</label>
+          <label for="m-autopay">UPI Autopay</label>
+          <label for="m-sheet">Sheet Closed / Resume</label>
+        </div>
+
+        <div class="tab-panel">
+          <div class="grid md:grid-cols-2 gap-3">
+            <div class="rounded-xl border p-4">
+              <div class="text-xs font-semibold uppercase tracking-wider text-zinc-500 mb-2">Path</div>
+              <ol class="space-y-2 text-sm">
+                <li><span class="font-semibold">1.</span> Review -> <span class="mono">startCheckout(intent)</span> -> push <span class="mono">/checkout</span>.</li>
+                <li><span class="font-semibold">2.</span> Checkout screen calls <span class="mono">POST /subscriptions</span>.</li>
+                <li><span class="font-semibold">3.</span> Server creates <span class="mono">payments</span> (pending) and a Zoho session (10 min).</li>
+                <li><span class="font-semibold">4.</span> App opens the Zoho SDK sheet with the returned session.</li>
+                <li><span class="font-semibold">5.</span> SDK returns signature -> app calls <span class="mono">POST payments/zoho/subscriptions/confirm</span>.</li>
+                <li><span class="font-semibold">6.</span> Zoho webhook may settle first, confirm may win, or both race safely.</li>
+              </ol>
+            </div>
+            <div class="rounded-xl border p-4 card-soft">
+              <div class="text-xs font-semibold uppercase tracking-wider text-zinc-500 mb-2">Key rule</div>
+              <p class="text-sm">The subscription row is not created at Pay time. The pending payment carries the whole purchase intent, so settlement does not re-trust client input.</p>
+              <div class="flex flex-wrap gap-2 mt-3 text-xs">
+                <span class="pill bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300">payment pending</span>
+                <span class="pill bg-sky-100 text-sky-800 dark:bg-sky-950 dark:text-sky-300">checkout session_open</span>
+                <span class="pill bg-zinc-200 text-zinc-700 dark:bg-zinc-800 dark:text-zinc-300">no subscription yet</span>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="tab-panel">
+          <div class="grid md:grid-cols-2 gap-3">
+            <div class="rounded-xl border p-4">
+              <div class="text-xs font-semibold uppercase tracking-wider text-zinc-500 mb-2">Create</div>
+              <ol class="space-y-2 text-sm">
+                <li><span class="font-semibold">1.</span> Review calls <span class="mono">POST /subscriptions</span> with <span class="mono">paymentMethod: cash</span> directly.</li>
+                <li><span class="font-semibold">2.</span> Server writes <span class="mono">payments</span> pending + <span class="mono">dueDate</span>, then immediately creates the subscription row(s) with <span class="mono">pending_approval</span>.</li>
+                <li><span class="font-semibold">3.</span> Parent sees Awaiting Approval; attendance is not enrolled yet.</li>
+              </ol>
+            </div>
+            <div class="rounded-xl border p-4 card-soft">
+              <div class="text-xs font-semibold uppercase tracking-wider text-zinc-500 mb-2">Staff decision</div>
+              <ol class="space-y-2 text-sm">
+                <li><span class="font-semibold">Approve:</span> sets payment <span class="mono">success</span> + <span class="mono">collectedOn</span>, enrolls attendance, promotes demo/lead, notifies parent.</li>
+                <li><span class="font-semibold">Decline:</span> sets payment <span class="mono">failure</span> + reason, cancels subscription, removes unmarked enrollment rows, notifies parent.</li>
+                <li><span class="font-semibold">Withdraw:</span> parent marks payment failed with <span class="mono">withdrawn_by_parent</span>.</li>
+              </ol>
+            </div>
+          </div>
+        </div>
+
+        <div class="tab-panel">
+          <div class="grid md:grid-cols-2 gap-3">
+            <div class="rounded-xl border p-4">
+              <div class="text-xs font-semibold uppercase tracking-wider text-zinc-500 mb-2">Enrollment purchase</div>
+              <ol class="space-y-2 text-sm">
+                <li><span class="font-semibold">1.</span> Ensure Zoho customer for parent (<span class="mono">parents.zoho_customer_id</span>).</li>
+                <li><span class="font-semibold">2.</span> Create pending <span class="mono">upi_autopay</span> payment + Zoho mandate enrollment session.</li>
+                <li><span class="font-semibold">3.</span> SDK returns mandateId -> confirm stores <span class="mono">payment_mandates</span> and settles first cycle like any purchase.</li>
+                <li><span class="font-semibold">4.</span> Same local payment snapshot/loader path applies; fee is exempt like cash.</li>
+              </ol>
+            </div>
+            <div class="rounded-xl border p-4 card-soft">
+              <div class="text-xs font-semibold uppercase tracking-wider text-zinc-500 mb-2">Future renewals</div>
+              <ol class="space-y-2 text-sm">
+                <li><span class="font-semibold">08:00 IST cron:</span> finds active mandates whose next cycle starts in 2 days.</li>
+                <li><span class="font-semibold">Creates:</span> pending <span class="mono">upi_autopay</span> payment + execution session + Zoho execute call.</li>
+                <li><span class="font-semibold">Settles:</span> webhook reuses the same intent path and creates the renewal.</li>
+                <li><span class="font-semibold">Status sync:</span> mandate.active/paused/resumed/inactive webhooks update <span class="mono">payment_mandates</span>.</li>
+              </ol>
+            </div>
+          </div>
+        </div>
+
+        <div class="tab-panel">
+          <div class="grid md:grid-cols-2 gap-3">
+            <div class="rounded-xl border p-4">
+              <div class="text-xs font-semibold uppercase tracking-wider text-zinc-500 mb-2">Closing the sheet is not a verdict</div>
+              <p class="text-sm">SDK reject, failure, or a pending promise leaves the payment pending. The <span class="mono">/checkout</span> screen keeps polling <span class="mono">POST /subscriptions/pending/:id/refresh</span> every 3s.</p>
+            </div>
+            <div class="rounded-xl border p-4 card-soft">
+              <div class="text-xs font-semibold uppercase tracking-wider text-zinc-500 mb-2">Explicit actions only</div>
+              <ul class="space-y-1 text-sm list-disc pl-4">
+                <li>Resume reopens the same Zoho session.</li>
+                <li>Cancel asks Zoho first; a paid session settles instead of cancelling.</li>
+                <li>A live Zoho session cannot be locally abandoned; it stays pending until terminal or expired.</li>
+              </ul>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="lifecycle" class="mb-14">
+      <h2 class="text-2xl font-semibold mb-4">Request Lifecycle</h2>
+
+      <div class="rounded-xl border card-soft p-3 diagram-scroll mb-5">
+        <pre class="mermaid">
+sequenceDiagram
+  autonumber
+  participant App
+  participant API
+  participant Zoho
+  participant DB
+
+  App->>API: POST /subscriptions/quote
+  API-->>App: Server-priced quote and split segments
+  App->>API: POST /subscriptions (clientRequestId)
+  API->>DB: payments row pending + intent + audit
+  API->>Zoho: Create payment session
+  API->>DB: session id, expiresAt, checkout session_open
+  API-->>App: Checkout session payload
+  App->>Zoho: Open SDK checkout sheet
+  Zoho-->>App: paymentId + signature
+  App->>API: POST /payments/zoho/subscriptions/confirm
+  Zoho->>API: POST webhook/token (signed)
+  API->>DB: payment success + audit, gateway event
+  API->>DB: subscription row(s) linked by paymentId
+  API->>DB: attendance enrollment rows
+  API->>DB: notification once + push
+  App->>API: Poll refresh/pending and refetch subscriptions
+  API-->>App: Success + subscription rows
+        </pre>
+      </div>
+
+      <div class="space-y-3">
+        <div class="flex gap-3 rounded-xl border p-4">
+          <span class="step-num bg-sky-100 text-sky-800 dark:bg-sky-950 dark:text-sky-300">1</span>
+          <div>
+            <div class="font-semibold text-sm">Quote - no writes</div>
+            <p class="text-sm text-zinc-500 mt-1"><span class="mono">POST /subscriptions/quote</span> computes every price: training fee, GST, registration, online fee, late fee, split segments, holiday discount, blocked reason. The app only displays it.</p>
+          </div>
+        </div>
+        <div class="flex gap-3 rounded-xl border p-4">
+          <span class="step-num bg-sky-100 text-sky-800 dark:bg-sky-950 dark:text-sky-300">2</span>
+          <div>
+            <div class="font-semibold text-sm">Create - one pending payment</div>
+            <p class="text-sm text-zinc-500 mt-1"><span class="mono">POST /subscriptions</span> checks ownership, open payments, overlaps, purchase limit, price agreement. Then writes <span class="mono">payments</span> with <span class="mono">providerData.intent</span> and opens the Zoho session (or returns cash immediately).</p>
+          </div>
+        </div>
+        <div class="flex gap-3 rounded-xl border p-4">
+          <span class="step-num bg-sky-100 text-sky-800 dark:bg-sky-950 dark:text-sky-300">3</span>
+          <div>
+            <div class="font-semibold text-sm">Pay - Zoho capture</div>
+            <p class="text-sm text-zinc-500 mt-1">The parent completes UPI or card in the native Zoho SDK. The SDK result is only a hint; server confirm verifies the signature and cross-checks Zoho. The webhook is the async path.</p>
+          </div>
+        </div>
+        <div class="flex gap-3 rounded-xl border p-4">
+          <span class="step-num bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300">4</span>
+          <div>
+            <div class="font-semibold text-sm">Settle - verified status only</div>
+            <p class="text-sm text-zinc-500 mt-1">Server checks amount and currency against the stored payment, writes <span class="mono">paymentStatus: success</span>, <span class="mono">checkoutState: settled</span>, gateway ids/status, and an audit row. Failure never downgrades a success.</p>
+          </div>
+        </div>
+        <div class="flex gap-3 rounded-xl border p-4">
+          <span class="step-num bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300">5</span>
+          <div>
+            <div class="font-semibold text-sm">Enrol - subscription from stored intent</div>
+            <p class="text-sm text-zinc-500 mt-1"><span class="mono">createSubscriptionFromPayment</span> is idempotent, checks overlap, links every cycle by <span class="mono">paymentId</span>, writes 1 row or 2 back-to-back rows for a 1 January age split, then enrolls attendance, syncs player age group/program, converts demo/lead.</p>
+          </div>
+        </div>
+        <div class="flex gap-3 rounded-xl border p-4">
+          <span class="step-num bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300">6</span>
+          <div>
+            <div class="font-semibold text-sm">Notify - exactly once per outcome</div>
+            <p class="text-sm text-zinc-500 mt-1">A <span class="mono">parent_notifications</span> tray row is claimed first, then Expo push. Unique <span class="mono">(paymentId, event)</span> stops webhook + confirm + repair from notifying twice.</p>
+          </div>
+        </div>
+        <div class="flex gap-3 rounded-xl border p-4">
+          <span class="step-num bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300">7</span>
+          <div>
+            <div class="font-semibold text-sm">App catches up</div>
+            <p class="text-sm text-zinc-500 mt-1">The settlement loader switches to success; the app invalidates subscriptions, pending payments, purchase eligibility, me, attendance, and summer-camp attendance, then shows the active plan.</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="records" class="mb-14">
+      <h2 class="text-2xl font-semibold mb-2">Records Created</h2>
+      <p class="text-sm text-zinc-500 mb-4">Use the filter or click any column header to sort.</p>
+
+      <div class="mb-3 no-print">
+        <input id="records-search" type="search" placeholder="Filter tables, keys, or purpose..." class="w-full rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-900 px-3 py-2 text-sm placeholder:text-zinc-400 focus:outline-none focus:ring-2 focus:ring-zinc-400 dark:focus:ring-zinc-600">
+      </div>
+
+      <div class="rounded-xl border overflow-hidden">
+        <div class="records-wrap">
+          <table id="records-table" class="records w-full text-left text-sm">
+            <thead class="bg-zinc-100 dark:bg-zinc-900 text-xs uppercase tracking-wider text-zinc-500">
+              <tr>
+                <th class="px-4 py-3 select-none" data-sort="text">Table</th>
+                <th class="px-4 py-3 select-none" data-sort="text">Written When</th>
+                <th class="px-4 py-3 select-none" data-sort="text">Key Link</th>
+                <th class="px-4 py-3 select-none" data-sort="text">What It Holds / Proves</th>
+              </tr>
+            </thead>
+            <tbody class="divide-y divide-zinc-200 dark:divide-zinc-800">
+              <tr>
+                <td class="px-4 py-3 font-semibold mono">payments</td>
+                <td class="px-4 py-3">Create, every status/checkout change</td>
+                <td class="px-4 py-3 mono text-xs">id, transaction_id (S-...), client_request_id</td>
+                <td class="px-4 py-3">Money state, method, amount, intent in provider_data, gateway session/payment ids, invoice breakdown, review flag, cash decision fields.</td>
+              </tr>
+              <tr>
+                <td class="px-4 py-3 font-semibold mono">payment_audit_log</td>
+                <td class="px-4 py-3">Every lifecycle action</td>
+                <td class="px-4 py-3 mono text-xs">payment_id</td>
+                <td class="px-4 py-3">Append-only trail: created, session opened, abandoned, resumed, succeeded, failed, verified, repaired, review flagged, refund, dispute.</td>
+              </tr>
+              <tr>
+                <td class="px-4 py-3 font-semibold mono">payment_gateway_events</td>
+                <td class="px-4 py-3">Every verified Zoho webhook</td>
+                <td class="px-4 py-3 mono text-xs">provider + event_id_str unique</td>
+                <td class="px-4 py-3">Raw event ledger before processing: sanitised payload, status received/processed/ignored/unmatched/failed, attempts, linked payment.</td>
+              </tr>
+              <tr>
+                <td class="px-4 py-3 font-semibold mono">subscriptions</td>
+                <td class="px-4 py-3">On settle (or cash create)</td>
+                <td class="px-4 py-3 mono text-xs">payment_id, player_id, plan_id</td>
+                <td class="px-4 py-3">One cycle per row; split purchase = 2 rows same payment_id; lineage via renewal_of_id, cycle_number; amounts allocated for invoice.</td>
+              </tr>
+              <tr>
+                <td class="px-4 py-3 font-semibold mono">sessions_roster_player_attendance</td>
+                <td class="px-4 py-3">After subscription creation or cash approval</td>
+                <td class="px-4 py-3 mono text-xs">player_id + roster_id</td>
+                <td class="px-4 py-3">Unmarked enrolled rows for matching batch sessions inside the cycle dates, excluding cancelled rosters and approved leave.</td>
+              </tr>
+              <tr>
+                <td class="px-4 py-3 font-semibold mono">parent_notifications</td>
+                <td class="px-4 py-3">Terminal payment outcome</td>
+                <td class="px-4 py-3 mono text-xs">data-&gt;&gt;'paymentId' + event unique</td>
+                <td class="px-4 py-3">In-app tray row and push payload; events settled, failed, pending, under_review, cash_approved, cash_declined, refunded.</td>
+              </tr>
+              <tr>
+                <td class="px-4 py-3 font-semibold mono">payment_mandates</td>
+                <td class="px-4 py-3">SDK confirm with mandateId / mandate webhook</td>
+                <td class="px-4 py-3 mono text-xs">mandate_id unique, player_id</td>
+                <td class="px-4 py-3">Autopay authorization: parent, child, Zoho customer, limit, frequency, status active/paused/inactive, last execution.</td>
+              </tr>
+              <tr>
+                <td class="px-4 py-3 font-semibold mono">payment_refunds</td>
+                <td class="px-4 py-3">Staff refund or abandoned capture</td>
+                <td class="px-4 py-3 mono text-xs">payment_id</td>
+                <td class="px-4 py-3">Refund amount, provider id, status, rollback status/result for linked subscriptions; attended rows kept.</td>
+              </tr>
+              <tr>
+                <td class="px-4 py-3 font-semibold mono">payment_disputes</td>
+                <td class="px-4 py-3">Dispute webhook</td>
+                <td class="px-4 py-3 mono text-xs">provider_dispute_id unique</td>
+                <td class="px-4 py-3">Dispute lifecycle, amount, reason, evidence deadline, provider payload.</td>
+              </tr>
+              <tr>
+                <td class="px-4 py-3 font-semibold mono">players + demo_registrations + leads</td>
+                <td class="px-4 py-3">Post-settle side effects</td>
+                <td class="px-4 py-3 mono text-xs">player_id</td>
+                <td class="px-4 py-3">Player age_group/program synced; demo marked converted; lead marked registered and journey converted. Best effort, never rolls back money.</td>
+              </tr>
+              <tr>
+                <td class="px-4 py-3 font-semibold mono">payments.invoice / invoice_counters</td>
+                <td class="px-4 py-3">On invoice issue / download</td>
+                <td class="px-4 py-3 mono text-xs">payments.invoice_number, WFC/YY-YY/NNNN</td>
+                <td class="px-4 py-3">Stored breakdown from creation; invoice number minted once and reused.</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <details class="mt-4 rounded-xl border p-4">
+        <summary class="font-semibold text-sm">Entity sketch</summary>
+        <div class="diagram-scroll mt-3">
+          <pre class="mermaid">
+erDiagram
+  PAYMENTS ||--o{ PAYMENT_AUDIT_LOG : audits
+  PAYMENTS ||--o{ PAYMENT_GATEWAY_EVENTS : receives
+  PAYMENTS ||--o{ SUBSCRIPTIONS : funds
+  PAYMENTS ||--o{ PAYMENT_REFUNDS : refunds
+  PAYMENTS ||--o{ PAYMENT_DISPUTES : disputes
+  PAYMENTS ||--o{ PARENT_NOTIFICATIONS : notifies
+  PLAYERS ||--o{ PAYMENT_MANDATES : autopay
+  PLAYERS ||--o{ SUBSCRIPTIONS : holds
+  SUBSCRIPTIONS ||--o{ ATTENDANCE_ROWS : enrolls
+          </pre>
+        </div>
+      </details>
+    </section>
+
+    <section id="app-sync" class="mb-14">
+      <h2 class="text-2xl font-semibold mb-4">App Reconciliation</h2>
+
+      <div class="tabs mb-6">
+        <input type="radio" name="app-tabs" id="a-activity" checked>
+        <input type="radio" name="app-tabs" id="a-checkout">
+        <input type="radio" name="app-tabs" id="a-loader">
+        <input type="radio" name="app-tabs" id="a-cold">
+
+        <div class="tab-labels">
+          <label for="a-activity">Activity Poller</label>
+          <label for="a-checkout">Checkout Screen</label>
+          <label for="a-loader">Settlement Loader</label>
+          <label for="a-cold">Cold Start</label>
+        </div>
+
+        <div class="tab-panel">
+          <div class="grid md:grid-cols-2 gap-3">
+            <div class="rounded-xl border p-4">
+              <div class="text-xs font-semibold uppercase tracking-wider text-zinc-500 mb-2">App-wide provider</div>
+              <ul class="space-y-2 text-sm list-disc pl-4">
+                <li><span class="mono">PaymentActivityProvider</span> queries <span class="mono">GET /subscriptions/pending?playerId=</span> once per child.</li>
+                <li>Groups results: <span class="mono">pending</span>, <span class="mono">processing</span>, <span class="mono">underReview</span>, <span class="mono">expired</span>, <span class="mono">checking</span> (local snapshot).</li>
+                <li>Local snapshot in SecureStore bridges cold start; TTL 5 minutes; state opened or returned.</li>
+                <li>When a server row disappears, invalidates subscriptions + purchase eligibility and clears the local snapshot.</li>
+                <li>Surfaces: home cards, subscriptions tab, player switcher, sibling banner, feature-locked screens, bottom tab dot.</li>
+              </ul>
+            </div>
+            <div class="rounded-xl border p-4 card-soft">
+              <div class="text-xs font-semibold uppercase tracking-wider text-zinc-500 mb-2">Poll rules</div>
+              <table class="w-full text-sm">
+                <tbody class="divide-y divide-zinc-200 dark:divide-zinc-800">
+                  <tr><td class="py-2">Any local snapshot</td><td class="py-2 text-right font-semibold mono">5s</td></tr>
+                  <tr><td class="py-2">Server row processing</td><td class="py-2 text-right font-semibold mono">5s</td></tr>
+                  <tr><td class="py-2">Live pending row</td><td class="py-2 text-right font-semibold mono">5s</td></tr>
+                  <tr><td class="py-2">Expired pending row</td><td class="py-2 text-right font-semibold mono">60s</td></tr>
+                  <tr><td class="py-2">No open rows</td><td class="py-2 text-right font-semibold mono">off</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+
+        <div class="tab-panel">
+          <div class="grid md:grid-cols-2 gap-3">
+            <div class="rounded-xl border p-4">
+              <div class="text-xs font-semibold uppercase tracking-wider text-zinc-500 mb-2">/checkout screen</div>
+              <ul class="space-y-2 text-sm list-disc pl-4">
+                <li>Opens before the Zoho sheet, so closing the sheet always reveals it.</li>
+                <li>Opening timeout <span class="mono">2s</span> so a permanently pending SDK promise does not trap the loader.</li>
+                <li>Polls <span class="mono">POST /subscriptions/pending/:id/refresh</span> every <span class="mono">3s</span> while opening, pending, abandoned, or verifying.</li>
+                <li>Stale SDK callbacks are ignored after the screen has handed off.</li>
+                <li>Resume calls <span class="mono">POST .../resume</span>; Zoho live session is reopened, never duplicated.</li>
+              </ul>
+            </div>
+            <div class="rounded-xl border p-4 card-soft">
+              <div class="text-xs font-semibold uppercase tracking-wider text-zinc-500 mb-2">Refresh answer mapping</div>
+              <div class="space-y-1.5 text-sm">
+                <div class="flex justify-between gap-3"><span class="mono">success</span><span class="text-emerald-700 dark:text-emerald-300">Settlement loader success</span></div>
+                <div class="flex justify-between gap-3"><span class="mono">processing</span><span>Keep loader polling</span></div>
+                <div class="flex justify-between gap-3"><span class="mono">pending</span><span>Stay on pending screen</span></div>
+                <div class="flex justify-between gap-3"><span class="mono">expired / failed</span><span>Expired screen with retry</span></div>
+                <div class="flex justify-between gap-3"><span class="mono">under_review</span><span>Review prompt, no new purchase</span></div>
+                <div class="flex justify-between gap-3"><span class="mono">needs_support / pending_cash</span><span>Review-style outcome</span></div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="tab-panel">
+          <div class="grid md:grid-cols-2 gap-3">
+            <div class="rounded-xl border p-4">
+              <div class="text-xs font-semibold uppercase tracking-wider text-zinc-500 mb-2">After SDK return</div>
+              <ul class="space-y-2 text-sm list-disc pl-4">
+                <li>Subscribe saves local snapshot <span class="mono">returned</span>, starts <span class="mono">startSettlement</span>, replaces to tabs.</li>
+                <li>Loader polls confirm (if widget present) then refresh, every <span class="mono">3s</span>.</li>
+                <li>Non-terminal confirm falls through to payment row refresh, so a webhook-settled success still lands.</li>
+                <li>Success morphs to Payment Successful; action appears after ~1.6s; auto home after ~7.6s.</li>
+                <li>At 5s shows Go Back; at 120s moves to Still Confirming review state with Home/Subscriptions actions.</li>
+                <li>Success invalidates subscriptions, pending, eligibility, me, attendance; logs each settlement step.</li>
+              </ul>
+            </div>
+            <div class="rounded-xl border p-4 card-soft">
+              <div class="text-xs font-semibold uppercase tracking-wider text-zinc-500 mb-2">Server truth updates</div>
+              <p class="text-sm">The account-wide poller keeps watching open processing rows even after the loader closes. A late webhook success still invalidates subscriptions and clears the activity card.</p>
+            </div>
+          </div>
+        </div>
+
+        <div class="tab-panel">
+          <div class="grid md:grid-cols-2 gap-3">
+            <div class="rounded-xl border p-4">
+              <div class="text-xs font-semibold uppercase tracking-wider text-zinc-500 mb-2">Cold-start settlement</div>
+              <ul class="space-y-2 text-sm list-disc pl-4">
+                <li>If a local <span class="mono">returned</span> snapshot exists, Home shows checking immediately.</li>
+                <li>Provider starts settlement for the returned snapshot OR a server <span class="mono">processing</span> row younger than <span class="mono">10 min</span>.</li>
+                <li>Pending rows never auto-open the settlement loader; they stay pending and poll.</li>
+                <li>Auto prompt waits for first server answer so a local snapshot cannot flash a stale modal.</li>
+                <li>Local snapshot is display-only and does not block a purchase; server open-payment guards still backstop.</li>
+              </ul>
+            </div>
+            <div class="rounded-xl border p-4 card-soft">
+              <div class="text-xs font-semibold uppercase tracking-wider text-zinc-500 mb-2">Why polling exists</div>
+              <p class="text-sm">Zoho settles asynchronously. The SDK result, webhook, confirm, or reconcile can win in any order. Polling only observes server rows; it never decides payment truth.</p>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="rounded-xl border overflow-hidden">
+        <table class="w-full text-sm">
+          <thead class="bg-zinc-100 dark:bg-zinc-900 text-xs uppercase tracking-wider text-zinc-500">
+            <tr>
+              <th class="px-4 py-3 text-left">Timer</th>
+              <th class="px-4 py-3 text-left">Value</th>
+              <th class="px-4 py-3 text-left">Scope</th>
+            </tr>
+          </thead>
+          <tbody class="divide-y divide-zinc-200 dark:divide-zinc-800">
+            <tr><td class="px-4 py-2.5">SDK opening timeout</td><td class="px-4 py-2.5 mono">2s</td><td class="px-4 py-2.5 text-zinc-500">/checkout screen</td></tr>
+            <tr><td class="px-4 py-2.5">Checkout refresh poll</td><td class="px-4 py-2.5 mono">3s</td><td class="px-4 py-2.5 text-zinc-500">/checkout screen</td></tr>
+            <tr><td class="px-4 py-2.5">Settlement confirmation poll</td><td class="px-4 py-2.5 mono">3s</td><td class="px-4 py-2.5 text-zinc-500">PitchLoader settlement</td></tr>
+            <tr><td class="px-4 py-2.5">Activity pending/processing poll</td><td class="px-4 py-2.5 mono">5s</td><td class="px-4 py-2.5 text-zinc-500">All screens via provider</td></tr>
+            <tr><td class="px-4 py-2.5">Slow loader hint</td><td class="px-4 py-2.5 mono">5s</td><td class="px-4 py-2.5 text-zinc-500">Shows Go Back</td></tr>
+            <tr><td class="px-4 py-2.5">Loader timeout to review</td><td class="px-4 py-2.5 mono">120s</td><td class="px-4 py-2.5 text-zinc-500">Still Confirming screen</td></tr>
+            <tr><td class="px-4 py-2.5">Local snapshot TTL</td><td class="px-4 py-2.5 mono">5m</td><td class="px-4 py-2.5 text-zinc-500">SecureStore bridge</td></tr>
+            <tr><td class="px-4 py-2.5">Zoho payment session</td><td class="px-4 py-2.5 mono">10m</td><td class="px-4 py-2.5 text-zinc-500">Server session expiry</td></tr>
+            <tr><td class="px-4 py-2.5">Cold-start processing cutoff</td><td class="px-4 py-2.5 mono">10m</td><td class="px-4 py-2.5 text-zinc-500">Auto settlement loader</td></tr>
+            <tr><td class="px-4 py-2.5">Reconcile cron</td><td class="px-4 py-2.5 mono">10m</td><td class="px-4 py-2.5 text-zinc-500">Server safety net</td></tr>
+            <tr><td class="px-4 py-2.5">Repair lookback</td><td class="px-4 py-2.5 mono">7d</td><td class="px-4 py-2.5 text-zinc-500">Paid but not enrolled</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <section id="server-nets" class="mb-14">
+      <h2 class="text-2xl font-semibold mb-4">Server Safety Nets</h2>
+      <div class="grid md:grid-cols-2 gap-3 mb-4">
+        <div class="rounded-xl border p-4">
+          <div class="flex items-center justify-between gap-2 mb-2">
+            <div class="font-semibold text-sm">1. Verified Zoho Webhook</div>
+            <span class="pill bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300">primary async</span>
+          </div>
+          <ul class="text-sm space-y-1 list-disc pl-4">
+            <li>Path token + HMAC signature over raw body.</li>
+            <li>Stored in <span class="mono">payment_gateway_events</span> before dispatch.</li>
+            <li>Duplicate terminal events are no-ops; failed events retryable.</li>
+            <li>Matches payment by reference, session id, then invoice number.</li>
+            <li>Rejects amount/currency mismatch and wrong live mode into review.</li>
+          </ul>
+        </div>
+        <div class="rounded-xl border p-4">
+          <div class="flex items-center justify-between gap-2 mb-2">
+            <div class="font-semibold text-sm">2. SDK Confirm</div>
+            <span class="pill bg-sky-100 text-sky-800 dark:bg-sky-950 dark:text-sky-300">fast path</span>
+          </div>
+          <ul class="text-sm space-y-1 list-disc pl-4">
+            <li>Verifies checkout signature, parent ownership, session binding.</li>
+            <li>Cross-checks Zoho payment and amount/currency before settling.</li>
+            <li>Indeterminate Zoho status returns pending; webhook can still settle.</li>
+            <li>Already-settled row is never downgraded.</li>
+            <li>Mandate id is stored even before first debit settles.</li>
+          </ul>
+        </div>
+        <div class="rounded-xl border p-4">
+          <div class="flex items-center justify-between gap-2 mb-2">
+            <div class="font-semibold text-sm">3. Refresh / Pending API</div>
+            <span class="pill bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300">app-driven</span>
+          </div>
+          <ul class="text-sm space-y-1 list-disc pl-4">
+            <li><span class="mono">GET /subscriptions/pending</span> lists pending, processing, under_review rows.</li>
+            <li><span class="mono">POST /pending/:id/refresh</span> asks Zoho for live outcome.</li>
+            <li>Captured money with no cycle triggers repair on the spot.</li>
+            <li>Repair failure alerts staff and returns needs_support.</li>
+            <li>Overlap on repair becomes under_review, never a second cycle.</li>
+          </ul>
+        </div>
+        <div class="rounded-xl border p-4">
+          <div class="flex items-center justify-between gap-2 mb-2">
+            <div class="font-semibold text-sm">4. Reconcile Cron</div>
+            <span class="pill bg-violet-100 text-violet-800 dark:bg-violet-950 dark:text-violet-300">every 10 min</span>
+          </div>
+          <ul class="text-sm space-y-1 list-disc pl-4">
+            <li>Runs on boot and every 10 minutes under advisory lock.</li>
+            <li>Re-verifies pending rows older than 10 minutes within 7 days.</li>
+            <li>Abandoned pending rows bounded to last 2 hours.</li>
+            <li>Repairs success payments with no subscription within 7 days.</li>
+            <li>Alerts stuck pending 15-25 min; parent nudge 15-60 min; daily 09:00 IST digest.</li>
+          </ul>
+        </div>
+        <div class="rounded-xl border p-4">
+          <div class="flex items-center justify-between gap-2 mb-2">
+            <div class="font-semibold text-sm">5. Repair Missing Subscription</div>
+            <span class="pill bg-zinc-200 text-zinc-700 dark:bg-zinc-800 dark:text-zinc-300">invariant fix</span>
+          </div>
+          <ul class="text-sm space-y-1 list-disc pl-4">
+            <li>Only for success Zoho subscription payments with no cycle and no review flag.</li>
+            <li>Replays stored intent through the same subscription creator.</li>
+            <li>Skips if flagged for review or overlapping covered period.</li>
+            <li>Writes audit <span class="mono">payment.repaired</span>.</li>
+          </ul>
+        </div>
+        <div class="rounded-xl border p-4">
+          <div class="flex items-center justify-between gap-2 mb-2">
+            <div class="font-semibold text-sm">6. Staff Console + Alerts</div>
+            <span class="pill bg-rose-100 text-rose-800 dark:bg-rose-950 dark:text-rose-300">human backstop</span>
+          </div>
+          <ul class="text-sm space-y-1 list-disc pl-4">
+            <li>Verify with gateway, replay webhook event, repair subscription.</li>
+            <li>Review flagged payments, mark reviewed, inspect audit/events/disputes/refunds.</li>
+            <li>Refund with Zoho and subscription rollback.</li>
+            <li>Pumble <span class="mono">payments</span> channel alerts; GlitchTip captures failures.</li>
+          </ul>
+        </div>
+      </div>
+
+      <div class="rounded-xl border card-soft p-4">
+        <div class="text-xs font-semibold uppercase tracking-wider text-zinc-500 mb-2">Payment state model</div>
+        <div class="grid sm:grid-cols-3 gap-3 text-sm">
+          <div>
+            <div class="font-semibold mb-1">paymentStatus</div>
+            <p class="mono text-xs text-zinc-500">pending -> success / failure -> refunded</p>
+          </div>
+          <div>
+            <div class="font-semibold mb-1">checkoutState</div>
+            <p class="mono text-xs text-zinc-500">created -> session_open -> in_progress -> abandoned / expired / cancelled / failed / settled</p>
+          </div>
+          <div>
+            <div class="font-semibold mb-1">subscription lifecycle</div>
+            <p class="text-xs text-zinc-500">Derived from dates + payment state: upcoming, active, expired, pending_approval, payment-pending, payment-failed, cancelled, paused.</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="edges" class="mb-14">
+      <h2 class="text-2xl font-semibold mb-4">Edge Paths</h2>
+      <div class="space-y-2">
+        <details class="rounded-xl border p-4">
+          <summary class="font-semibold text-sm">Parent closes the Zoho sheet or SDK rejects</summary>
+          <p class="text-sm text-zinc-500 mt-2">Not a failure. Payment stays pending until Zoho reports terminal status or session expires. Checkout screen keeps polling every 3s; Resume reopens the same session. A live session cannot be locally abandoned.</p>
+        </details>
+        <details class="rounded-xl border p-4">
+          <summary class="font-semibold text-sm">Abandoned checkout is captured later</summary>
+          <p class="text-sm text-zinc-500 mt-2">Settlement sees the abandoned marker, does not create a subscription, initiates a Zoho refund if gateway payment id exists, and flags the payment for manual review either way. No parent notification for an abandoned attempt.</p>
+        </details>
+        <details class="rounded-xl border p-4">
+          <summary class="font-semibold text-sm">Duplicate confirm, webhook, or reconcile</summary>
+          <p class="text-sm text-zinc-500 mt-2">Every settlement path is idempotent: status transitions guard terminal state, subscriptions are unique per payment, notifications are claimed by unique index, gateway events dedupe by provider + event id.</p>
+        </details>
+        <details class="rounded-xl border p-4">
+          <summary class="font-semibold text-sm">Capture succeeds but period overlaps another subscription</summary>
+          <p class="text-sm text-zinc-500 mt-2">Money stays success. No cycle is created. Payment gets <span class="mono">reviewReason: overlap</span>, parent sees under_review, staff gets alert, next purchase stays blocked until resolved.</p>
+        </details>
+        <details class="rounded-xl border p-4">
+          <summary class="font-semibold text-sm">Purchase crosses 1 January age group change</summary>
+          <p class="text-sm text-zinc-500 mt-2">Quote carries multiple segments. One payment funds two back-to-back subscription rows linked by same <span class="mono">paymentId</span>. Only one charge and one notification; second segment renews first segment.</p>
+        </details>
+        <details class="rounded-xl border p-4">
+          <summary class="font-semibold text-sm">Refund after settlement</summary>
+          <p class="text-sm text-zinc-500 mt-2">Staff refund creates <span class="mono">payment_refunds</span>; full refund updates payment to refunded. Successful provider refund rolls back linked subscriptions, removes unmarked enrollments, keeps attended rows, and notifies parent once.</p>
+        </details>
+        <details class="rounded-xl border p-4">
+          <summary class="font-semibold text-sm">Cash request declined or withdrawn</summary>
+          <p class="text-sm text-zinc-500 mt-2">Payment becomes failure; subscription is cancelled; unmarked enrollment rows removed; attendance already marked stays. Parent notified only for staff decline.</p>
+        </details>
+        <details class="rounded-xl border p-4">
+          <summary class="font-semibold text-sm">UPI Autopay renewal fails or mandate pauses</summary>
+          <p class="text-sm text-zinc-500 mt-2">Failed autopay payments count in daily report; mandate pause/inactive webhook stops future execution. Price above mandate cap is skipped and logged; family needs a new mandate.</p>
+        </details>
+      </div>
+    </section>
+
+    <section id="caveat" class="mb-14">
+      <h2 class="text-2xl font-semibold mb-4">Known Caveat In App Snapshot Cleanup</h2>
+      <div class="rounded-xl border border-amber-300 dark:border-amber-900 bg-amber-50/70 dark:bg-amber-950/30 p-4">
+        <p class="text-sm text-amber-900 dark:text-amber-200 font-medium">A returned local snapshot can outlive the settled plan and cause repeat processing UI.</p>
+        <ul class="mt-2 space-y-1 text-sm text-amber-900/80 dark:text-amber-200/80 list-disc pl-4">
+          <li>Settlement success does not explicitly clear the SecureStore snapshot; cleanup relies on a server row disappearing between polls.</li>
+          <li>On cold start with an already-settled server list, the snapshot stays <span class="mono">checking</span> / processing, so the top player switcher can show Payment Processing even while the Subscriptions tab shows the active plan.</li>
+          <li>Cold-start settlement can replay the PitchLoader success path until the 5-minute snapshot TTL expires.</li>
+          <li>While the snapshot exists, the activity poller runs every 5s for every child.</li>
+        </ul>
+      </div>
+    </section>
+
+    <section id="code-map" class="mb-14">
+      <h2 class="text-2xl font-semibold mb-4">Code Map</h2>
+      <div class="rounded-xl border overflow-hidden">
+        <div class="records-wrap">
+          <table class="w-full text-left text-sm">
+            <thead class="bg-zinc-100 dark:bg-zinc-900 text-xs uppercase tracking-wider text-zinc-500">
+              <tr><th class="px-4 py-3">Area</th><th class="px-4 py-3">File</th><th class="px-4 py-3">Owns</th></tr>
+            </thead>
+            <tbody class="divide-y divide-zinc-200 dark:divide-zinc-800">
+              <tr><td class="px-4 py-2.5">App wizard</td><td class="px-4 py-2.5 mono text-xs">apps/parent-app/src/app/subscribe.tsx</td><td class="px-4 py-2.5 text-zinc-500">Plan, tenure, review, pay method, quote, cash, checkout handoff</td></tr>
+              <tr><td class="px-4 py-2.5">Checkout screen</td><td class="px-4 py-2.5 mono text-xs">apps/parent-app/src/app/checkout.tsx</td><td class="px-4 py-2.5 text-zinc-500">Create, Zoho sheet, resume, abandon, 3s refresh poll</td></tr>
+              <tr><td class="px-4 py-2.5">Settlement</td><td class="px-4 py-2.5 mono text-xs">apps/parent-app/src/components/subscriptions/pending-payment-gate.tsx</td><td class="px-4 py-2.5 text-zinc-500">Activity context, loader, prompt, cold start, invalidation</td></tr>
+              <tr><td class="px-4 py-2.5">Activity poller</td><td class="px-4 py-2.5 mono text-xs">apps/parent-app/src/hooks/use-account-payment-activity.ts</td><td class="px-4 py-2.5 text-zinc-500">Per-child pending fetches, groups, local snapshot merge, poll cadence</td></tr>
+              <tr><td class="px-4 py-2.5">Local snapshot</td><td class="px-4 py-2.5 mono text-xs">apps/parent-app/src/lib/pending-checkout.ts</td><td class="px-4 py-2.5 text-zinc-500">SecureStore bridge, opened/returned state, 5m TTL</td></tr>
+              <tr><td class="px-4 py-2.5">API routes</td><td class="px-4 py-2.5 mono text-xs">apps/backend/src/modules/subscriptions/controllers/subscriptions.controller.ts</td><td class="px-4 py-2.5 text-zinc-500">Quote, create, pending, refresh, resume, cancel, abandon, eligibility</td></tr>
+              <tr><td class="px-4 py-2.5">Payment routes</td><td class="px-4 py-2.5 mono text-xs">apps/backend/src/modules/payments/payments.controller.ts</td><td class="px-4 py-2.5 text-zinc-500">Zoho webhook, SDK confirm, legacy Easebuzz callback</td></tr>
+              <tr><td class="px-4 py-2.5">Create + settle</td><td class="px-4 py-2.5 mono text-xs">apps/backend/src/modules/payments/payments.service.ts</td><td class="px-4 py-2.5 text-zinc-500">Payment rows, sessions, confirm, webhook dispatch, verify, reconcile, refunds, review</td></tr>
+              <tr><td class="px-4 py-2.5">Subscriptions</td><td class="px-4 py-2.5 mono text-xs">apps/backend/src/modules/subscriptions/subscriptions.service.ts</td><td class="px-4 py-2.5 text-zinc-500">Quote, create, pending list, refresh, cash approval, autopay, createSubscriptionFromPayment</td></tr>
+              <tr><td class="px-4 py-2.5">Safety cron</td><td class="px-4 py-2.5 mono text-xs">apps/backend/src/modules/payments/payment-health.service.ts</td><td class="px-4 py-2.5 text-zinc-500">Boot sweep, 10m reconcile, repair, pending alerts, daily report</td></tr>
+              <tr><td class="px-4 py-2.5">Notifications</td><td class="px-4 py-2.5 mono text-xs">apps/backend/src/modules/payments/payment-notifications.service.ts</td><td class="px-4 py-2.5 text-zinc-500">Tray row + push, exactly once per payment event</td></tr>
+              <tr><td class="px-4 py-2.5">Schema</td><td class="px-4 py-2.5 mono text-xs">packages/admin/src/drizzle/schema.ts</td><td class="px-4 py-2.5 text-zinc-500">payments, audit, gateway events, refunds, disputes, mandates, notifications, subscriptions</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <details class="mt-4 rounded-xl border p-4">
+        <summary class="font-semibold text-sm">Payment row shape - key fields</summary>
+        <pre class="mt-3 overflow-x-auto"><code class="language-json">{
+  "id": "uuid",
+  "transactionId": "S-xxxxxxxx",
+  "paymentMethod": "upi | card | upi_autopay | cash",
+  "paymentStatus": "pending | success | failure | refunded",
+  "checkoutState": "created | session_open | in_progress | abandoned | expired | cancelled | settled | failed",
+  "product": "subscription",
+  "amount": "15000.00",
+  "currency": "INR",
+  "gateway": "zoho | cash",
+  "parentId": "uuid",
+  "playerId": "uuid",
+  "gatewaySessionId": "zoho session",
+  "gatewayPaymentId": "zoho payment",
+  "clientRequestId": "one-pay-tap-id",
+  "invoice": { "planPrice": "...", "basePrice": "...", "cgst": "...", "sgst": "...", "total": "..." },
+  "pricingSnapshot": { "...": "pricing rules captured at quote time" },
+  "providerData": {
+    "parentId": "uuid",
+    "intent": {
+      "kind": "subscription",
+      "playerId": "uuid",
+      "planId": "uuid",
+      "batchId": "uuid",
+      "centerId": "uuid",
+      "startDate": "2026-12-20",
+      "endDate": "2027-03-19",
+      "segments": ["optional split cycles"],
+      "invoice": { "...": "..." }
+    }
+  }
+}</code></pre>
+      </details>
+    </section>
+
+    <footer class="mt-16 pt-8 border-t rule text-sm text-zinc-500">
+      Generated from the repo at <span class="mono">apps/parent-app</span>, <span class="mono">apps/backend</span>, and <span class="mono">packages/admin</span>.
+    </footer>
+
+  </main>
+</div>
+
+<script>
+  // Save Mermaid source before first render so theme toggle can redraw.
+  document.querySelectorAll('pre.mermaid').forEach((el) => {
+    el.dataset.src = el.textContent.trim();
+  });
+
+  // Theme toggle
+  document.getElementById('theme-toggle').addEventListener('click', () => {
+    const dark = document.documentElement.classList.toggle('dark');
+    localStorage.theme = dark ? 'dark' : 'light';
+    if (window.__mermaid) {
+      document.querySelectorAll('.mermaid[data-processed]').forEach((el) => {
+        el.removeAttribute('data-processed');
+        el.innerHTML = el.dataset.src || el.textContent;
+      });
+      window.__mermaid.initialize({ startOnLoad: false, theme: dark ? 'dark' : 'default', securityLevel: 'loose' });
+      window.__mermaid.run();
+    }
+  });
+
+  // Code highlighting + copy
+  hljs.highlightAll();
+  document.querySelectorAll('pre > code').forEach((code) => {
+    const pre = code.parentElement;
+    pre.classList.add('has-copy');
+    const btn = document.createElement('button');
+    btn.textContent = 'copy';
+    btn.className = 'copy-btn no-print text-xs px-2 py-1 rounded bg-zinc-700 text-zinc-100 hover:bg-zinc-600 opacity-50';
+    btn.addEventListener('click', async () => {
+      await navigator.clipboard.writeText(code.innerText);
+      const old = btn.textContent;
+      btn.textContent = 'copied';
+      setTimeout(() => (btn.textContent = old), 1200);
+    });
+    pre.appendChild(btn);
+  });
+
+  // Sticky TOC scroll-spy
+  const tocLinks = document.querySelectorAll('.toc a');
+  const sections = [...tocLinks].map((a) => document.querySelector(a.getAttribute('href'))).filter(Boolean);
+  if (sections.length) {
+    const onScroll = () => {
+      const y = window.scrollY + 110;
+      let active = sections[0];
+      for (const s of sections) if (s.offsetTop <= y) active = s;
+      tocLinks.forEach((a) => a.classList.toggle('active', a.getAttribute('href') === '#' + active.id));
+    };
+    window.addEventListener('scroll', onScroll, { passive: true });
+    onScroll();
+  }
+
+  // Records table filter + sort
+  const table = document.getElementById('records-table');
+  const search = document.getElementById('records-search');
+  if (table && search) {
+    const tbody = table.querySelector('tbody');
+    const rows = [...tbody.querySelectorAll('tr')];
+    search.addEventListener('input', () => {
+      const q = search.value.trim().toLowerCase();
+      rows.forEach((row) => {
+        row.classList.toggle('hidden', q.length > 0 && !row.textContent.toLowerCase().includes(q));
+      });
+    });
+    let lastHeader = null;
+    let asc = true;
+    table.querySelectorAll('th').forEach((th, index) => {
+      th.addEventListener('click', () => {
+        asc = lastHeader === th ? !asc : true;
+        lastHeader = th;
+        const sorted = [...rows].sort((a, b) => {
+          const av = a.children[index].textContent.trim().toLowerCase();
+          const bv = b.children[index].textContent.trim().toLowerCase();
+          return av.localeCompare(bv) * (asc ? 1 : -1);
+        });
+        sorted.forEach((row) => tbody.appendChild(row));
+      });
+    });
+  }
+</script>
+
+</body>
+</html>
