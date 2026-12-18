@@ -1,8 +1,14 @@
 [
   {
+    "file": "2026-12-18-parent-app-payments-workflow.html",
+    "title": "Parent App Payments - End To End Workflow",
+    "date": "2026-12-18",
+    "description": "How a parent app purchase starts, what records are created, and how app and server reconcile payment state."
+  },
+  {
     "file": "2026-05-10-example-showcase.html",
     "title": "Example: what an html-report looks like",
     "date": "2026-05-10",
-    "description": "Demo of every interactive feature the skill encourages — charts, sortable tables, tabs, code, diagrams, math, dark mode."
+    "description": "Demo of every interactive feature the skill encourages \u2014 charts, sortable tables, tabs, code, diagrams, math, dark mode."
   }
 ]
